@@ -39,13 +39,18 @@ case 'create_user':
         password_verify($_POST['current_password'], kirjuri_session_user_credentials()['password'])
     ) {
         if (isset($_POST['delete_user']) && $_POST['delete_user'] === "delete" && $_SESSION['user']['access'] === "0") {
-            // Never delete the built-in anonymous (1) and admin (2) accounts.
-            if (!kirjuri_delete_user($kirjuri_database, $_POST['user_id'], $_POST['username'])) {
+            $delete = function () use ($kirjuri_database, $username_input) {
+                // Never delete the built-in anonymous (1) and admin (2) accounts.
+                if (!kirjuri_delete_user($kirjuri_database, $_POST['user_id'], $_POST['username'])) {
+                    return null;
+                }
+                return array(null, 'Remove', 'User deleted permanently: ' . $username_input . '.');
+            };
+            if (kirjuri_audited($kirjuri_database, $delete, $_POST) === null) {
                 message('error', $_SESSION['lang']['create_error']);
                 header('Location: users.php?populate=' . filter_numbers($_POST['user_id']));
                 die;
             }
-            event_log_write('0', 'Remove', 'User deleted permanently: ' . $username_input);
             message('info', $_SESSION['lang']['user_deleted']);
             kirjuri_end_user_sessions($username_input); // Not empty, checked above.
             header('Location: users.php');
@@ -53,16 +58,34 @@ case 'create_user':
         }
         foreach (get_users_with_credentials() as $user) {
             if ($user['username'] === $username_input) {
-                $oldname = $user['name'];
                 $returnid = $user['id'];
-                // A two-factor reset comes first, with its audit log entry: when the entry can not be written, the
-                // request ends as not saved before anything else in the form has changed.
-                $reset = function () use ($kirjuri_database, $user) {
-                    return kirjuri_two_factor_remove($kirjuri_database, $user['id']);
-                };
-                if (isset($_POST['reset_two_factor']) && $_POST['reset_two_factor'] === 'reset' && kirjuri_two_factor_audited($kirjuri_database, $reset,
-                        'Two-factor sign-in reset for ' . $user['username'] . ' by ' . $_SESSION['user']['username'] . '. Their sessions ended.',
-                        'reset', $user['username'], array('by' => $_SESSION['user']['username']))) {
+                $reset = isset($_POST['reset_two_factor']) && $_POST['reset_two_factor'] === 'reset';
+                $new_password = !empty($_POST['password']);
+                $was_reset = false;
+                // The edit, a new password, a two-factor reset and the examiner's new name in the cases are saved together
+                // with one audit log entry, or not at all.
+                kirjuri_audited($kirjuri_database, function () use ($kirjuri_database, $user, $username_input, $ip_json, $reset, $new_password, &$was_reset) {
+                    $description = 'User modified: ' . $username_input . ', access level ' . substr($_POST['access'], 0, 1) . '.';
+                    if ($new_password) {
+                        $description .= ' Password changed for user ' . $user['username'] . '.';
+                    }
+                    if ($reset && kirjuri_two_factor_remove($kirjuri_database, $user['id'])) {
+                        $was_reset = true;
+                        $description .= ' Two-factor sign-in reset for ' . $user['username'] . ' by ' . $_SESSION['user']['username'] . '. Their sessions ended.';
+                    }
+                    $new_name = ucwords(trim(substr($_POST['name'], 0, 256)));
+                    kirjuri_update_user($kirjuri_database, $user['id'], array(
+                            'name' => $new_name,
+                            'password_hash' => $new_password ? password_hash($_POST['password'], PASSWORD_DEFAULT) : $user['password'],
+                            'flags' => $_POST['flag1'] . $_POST['flag2'] . $_POST['flag3'] . $_POST['flag4'],
+                            'access' => str_replace("A", "0", substr($_POST['access'], 0, 1)),
+                            'note' => 'User modified by ' . $_SESSION['user']['username'] . ' at ' . date('Y-m-d H:i'),
+                            'ip_access' => $ip_json,
+                        ));
+                    kirjuri_rename_examiner($kirjuri_database, $user['name'], $new_name);
+                    return array(null, 'Update', $description);
+                }, $_POST);
+                if ($was_reset) {
                     // A lost phone: the account signs in with its password alone until it sets two-factor sign-in up again,
                     // at its next sign-in if it is required. Its sessions end, as whoever has the phone may have one.
                     if ((string) $user['id'] === (string) $_SESSION['user']['id']) {
@@ -71,28 +94,10 @@ case 'create_user':
                         kirjuri_end_user_sessions($user['username']);
                     }
                 }
-                if (!empty($_POST['password'])) {
-                    $user_password = password_hash($_POST['password'], PASSWORD_DEFAULT);
-                    event_log_write('0', 'Update', 'Password changed for user ' . $user['username'] . '.');
-                }
-                else {
-                    $user_password = $user['password'];
-                }
-                $new_name = ucwords(trim(substr($_POST['name'], 0, 256)));
-                kirjuri_update_user($kirjuri_database, $user['id'], array(
-                        'name' => $new_name,
-                        'password_hash' => $user_password,
-                        'flags' => $_POST['flag1'] . $_POST['flag2'] . $_POST['flag3'] . $_POST['flag4'],
-                        'access' => str_replace("A", "0", substr($_POST['access'], 0, 1)),
-                        'note' => 'User modified by ' . $_SESSION['user']['username'] . ' at ' . date('Y-m-d H:i'),
-                        'ip_access' => $ip_json,
-                    ));
-                if (!empty($_POST['password'])) {
+                if ($new_password) {
                     // After the new hash is stored, so a login with the old password can not slip in between.
                     kirjuri_end_user_sessions($user['username']); // Whoever knew the old password is logged out.
                 }
-                kirjuri_rename_examiner($kirjuri_database, $oldname, $new_name);
-                event_log_write('0', 'Update', 'User modified: ' . $username_input . ', access level ' . substr($_POST['access'], 0, 1));
                 message('info', $_SESSION['lang']['user_modified']);
                 header('Location: users.php?populate=' . $returnid . '#u');
                 die;
@@ -111,16 +116,18 @@ case 'create_user':
             header('Location: users.php');
             die;
         }
-        kirjuri_create_user($kirjuri_database, array(
-                'username' => $username_input,
-                'name' => $_POST['name'],
-                'password_hash' => password_hash($_POST['password'], PASSWORD_DEFAULT),
-                'flags' => $_POST['flag1'] . $_POST['flag2'],
-                'access' => str_replace("A", "0", substr($_POST['access'], 0, 1)),
-                'note' => 'User created by ' . $_SESSION['user']['username'] . ' at ' . date('Y-m-d H:i'),
-                'ip_access' => $ip_access_control,
-            ));
-        event_log_write('0', 'Add', 'User created: ' . $username_input . ', access level ' . substr($_POST['access'], 0, 1));
+        kirjuri_audited($kirjuri_database, function () use ($kirjuri_database, $username_input, $ip_access_control) {
+            kirjuri_create_user($kirjuri_database, array(
+                    'username' => $username_input,
+                    'name' => $_POST['name'],
+                    'password_hash' => password_hash($_POST['password'], PASSWORD_DEFAULT),
+                    'flags' => $_POST['flag1'] . $_POST['flag2'],
+                    'access' => str_replace("A", "0", substr($_POST['access'], 0, 1)),
+                    'note' => 'User created by ' . $_SESSION['user']['username'] . ' at ' . date('Y-m-d H:i'),
+                    'ip_access' => $ip_access_control,
+                ));
+            return array(null, 'Add', 'User created: ' . $username_input . ', access level ' . substr($_POST['access'], 0, 1) . '.');
+        }, $_POST);
         message('info', $_SESSION['lang']['user_created']);
         header('Location: users.php');
     }
@@ -140,8 +147,10 @@ case 'update_password':
         die;
     }
     if ((!empty($_POST['new_password'])) && (password_verify($_POST['current_password'], kirjuri_session_user_credentials()['password']))) {
-        kirjuri_set_password($kirjuri_database, $_SESSION['user']['id'], $_SESSION['user']['username'], password_hash($_POST['new_password'], PASSWORD_DEFAULT));
-        event_log_write('0', 'Update', 'User changed password.');
+        kirjuri_audited($kirjuri_database, function () use ($kirjuri_database) {
+            kirjuri_set_password($kirjuri_database, $_SESSION['user']['id'], $_SESSION['user']['username'], password_hash($_POST['new_password'], PASSWORD_DEFAULT));
+            return array(null, 'Update', 'User ' . $_SESSION['user']['username'] . ' changed their password.');
+        }, $_POST); // kirjuri_audit_write() leaves out every field named for a password.
         kirjuri_end_user_sessions($_SESSION['user']['username']); // This one and any others, as above.
         $_SESSION['user'] = array();
         session_destroy();

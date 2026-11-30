@@ -125,17 +125,21 @@ function ldap_authenticate($username, $password) {
                 event_log_write('0', "Error", "Local-only account exists for succesfully remote authenticated user " . $username);
                 return false; // FAIL LOGIN IF LOCAL ACCOUNT EXISTS
             } else {
-                $new_id = kirjuri_create_user($kirjuri_database, array(
-                        'username' => $username,
-                        'name' => $ldap_realname,
-                        'password_hash' => "API_ONLY_" . generate_token(32), // Not a hash: LDAP accounts never log in locally.
-                        'flags' => "MF",
-                        'access' => "1",
-                        'note' => 'User imported from LDAP at ' . date('Y-m-d H:i'),
-                        'ldap_only' => true,
-                    ));
+                // Saved together with its audit log entry, or not at all: then the sign-in stops as not saved.
+                $new_id = null;
+                kirjuri_audited($kirjuri_database, function () use ($kirjuri_database, $username, $ldap_realname, &$new_id) {
+                    $new_id = kirjuri_create_user($kirjuri_database, array(
+                            'username' => $username,
+                            'name' => $ldap_realname,
+                            'password_hash' => "API_ONLY_" . generate_token(32), // Not a hash: LDAP accounts never log in locally.
+                            'flags' => "MF",
+                            'access' => "1",
+                            'note' => 'User imported from LDAP at ' . date('Y-m-d H:i'),
+                            'ldap_only' => true,
+                        ));
+                    return array(null, 'Auth', 'LDAP: Created account for user ' . $username . '.');
+                }, array('ldap_account' => $username, 'name' => $ldap_realname));
             }
-            event_log_write('0', "Auth", "LDAP: Created account for user " . $username);
             // By ID: the stored name is trimmed and shortened, so it need not equal the LDAP display name.
             $query = $kirjuri_database->prepare('SELECT * FROM users WHERE id = :id');
             $query->execute(array(':id' => $new_id));

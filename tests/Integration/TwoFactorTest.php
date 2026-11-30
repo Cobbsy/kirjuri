@@ -5,6 +5,8 @@ namespace Kirjuri\Tests\Integration;
 /** Two-factor sign-in against a real installation: the code step, setup, recovery codes, the admin controls and logs. */
 final class TwoFactorTest extends IntegrationTestCase
 {
+    use AuditEntries;
+
     private const PASSWORD = 'correct-password';
 
     private array $lang;
@@ -437,6 +439,32 @@ final class TwoFactorTest extends IntegrationTestCase
         $this->assertNotNull($this->twoFactorRow($username), 'Not reset.');
         $this->assertSame($before, $name(), 'Not renamed either.');
         $this->assertNotSame('login.php', $client->get('index.php')->location(), 'Still signed in: the password did not change.');
+    }
+
+    public function testAUserEditWithATwoFactorResetIsOneChange(): void
+    {
+        // The reset was saved with an entry of its own, and the rest of the edit afterwards, in another transaction and
+        // without one, so the two could be saved apart.
+        [$username, , , $client] = $this->userWithTwoFactor();
+        $admin = $this->admin();
+        $caseId = $this->createCase($admin, $this->uniqueName('Examined '));
+        $this->server->pdo()->prepare('UPDATE exam_requests SET forensic_investigator = (SELECT name FROM users WHERE username = :username) WHERE id = :id')
+            ->execute(array(':username' => $username, ':id' => $caseId));
+        $this->assertNotNull($this->row($caseId)['forensic_investigator']);
+        $before = $this->newestEntry();
+
+        $admin->post('submit.php?type=create_user', array('name' => 'Renamed Person', 'password' => 'a-new-password-1', 'reset_two_factor' => 'reset')
+            + $this->userForm($username, KirjuriServer::ADMIN_PASSWORD, $this->token($admin)));
+
+        $rows = $this->rowsAfter($before);
+        $this->assertCount(1, $rows);
+        $this->assertSame(array('level' => 'Update', 'description' => 'User modified: ' . $username . ', access level 1. Password changed for user ' . $username
+            . '. Two-factor sign-in reset for ' . $username . ' by admin. Their sessions ended.'), $this->payload($rows[0])['event']);
+        $this->assertSame('reset', $this->payload($rows[0])['request_contents']['reset_two_factor']);
+        $this->assertNull($this->twoFactorRow($username));
+        $this->assertSame('Renamed Person', $this->row($caseId)['forensic_investigator'], 'The cases follow the rename.');
+        $this->assertSame('login.php', $client->get('index.php')->location(), 'Their sessions ended.');
+        $this->login($username, 'a-new-password-1');
     }
 
     public function testDeletingAUserDeletesTheirTwoFactorSignIn(): void
