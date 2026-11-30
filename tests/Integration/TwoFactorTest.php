@@ -230,6 +230,43 @@ final class TwoFactorTest extends IntegrationTestCase
         });
     }
 
+    public function testARefusedSignInLeavesTheRecoveryCodeUsable(): void
+    {
+        // The recovery code was deleted before the sign-in's audit log entry was written, in a transaction of its own, so a
+        // sign-in refused because the entry could not be written used the code up.
+        $this->expectLoggedError('the audit log could not be written');
+        [$username, , $codes] = $this->userWithTwoFactor();
+        $client = $this->signInWithPassword($username);
+        $token = $this->pendingToken($client);
+
+        $this->withoutAuditFolder(function () use ($client, $token, $codes) {
+            $client->post('submit.php?type=two_factor_code', array('token' => $token, 'recovery_code' => $codes[0]));
+            $this->assertSame('login.php', $client->get('index.php')->location(), 'No sign-in without its audit log entry.');
+        });
+
+        $this->assertSame(TWO_FACTOR_RECOVERY_CODES, $this->recoveryCodesLeft($username));
+        $this->assertSame('two_factor.php', $this->enterCode($this->signInWithPassword($username), $codes[0], 'recovery_code')->location(), 'The code still works.');
+    }
+
+    public function testARefusedSignInLeavesTheAppCodeUsable(): void
+    {
+        // The same for a code from the app: it was marked as used before its entry was written.
+        $this->expectLoggedError('the audit log could not be written');
+        [$username, $secret] = $this->userWithTwoFactor();
+        $this->forgetUsedCodes($username);
+        $client = $this->signInWithPassword($username);
+        $token = $this->pendingToken($client);
+        $code = $this->code($secret);
+
+        $this->withoutAuditFolder(function () use ($client, $token, $code) {
+            $client->post('submit.php?type=two_factor_code', array('token' => $token, 'two_factor_code' => $code));
+            $this->assertSame('login.php', $client->get('index.php')->location(), 'No sign-in without its audit log entry.');
+        });
+
+        $this->assertSame('0', $this->twoFactorRow($username)['last_step'], 'Not marked as used.');
+        $this->assertSame('index.php', $this->enterCode($this->signInWithPassword($username), $code)->location(), 'The code still works.');
+    }
+
     public function testSetUpIsNotSavedWithoutItsEntry(): void
     {
         $this->expectLoggedError('the audit log could not be written');
