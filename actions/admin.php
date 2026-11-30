@@ -34,8 +34,15 @@ case 'save_template':
 case 'reset_default_settings':
     ksess_verify(0);
     ksess_validate(posted_token());
-    unlink('conf/settings.local');
-    event_log_write('0', 'Admin', 'Default settings restored.');
+    if (file_exists('conf/settings.local')) {
+        // A file, not a database row: as for save_settings, its entry is written before it goes.
+        kirjuri_audit($kirjuri_database, null, 'Admin', 'Default settings restored.', $_POST);
+        if (!@unlink('conf/settings.local')) {
+            event_log_write('0', 'Error', 'conf/settings.local could not be removed, so the default settings were not restored.');
+            kirjuri_audit($kirjuri_database, null, 'Error', 'conf/settings.local could not be removed: the entry before this one did not take effect.', array());
+            message('error', $_SESSION['lang']['settings_not_saved']);
+        }
+    }
     header('Location: settings.php');
     die;
 

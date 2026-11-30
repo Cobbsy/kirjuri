@@ -213,6 +213,48 @@ final class AuditTest extends IntegrationTestCase
         }
     }
 
+    /** Save the default settings, so that conf/settings.local exists. */
+    private function saveDefaultSettings(HttpClient $admin): void
+    {
+        $defaults = parse_ini_file(KIRJURI_ROOT . '/conf/settings.conf', true);
+        $admin->post('submit.php?type=save_settings', array('token' => $this->token($admin), 'settings' => $defaults['settings'],
+            'inv_units' => implode(', ', $defaults['inv_units'])));
+        $this->assertFileExists($this->server->dir . '/conf/settings.local');
+    }
+
+    public function testRestoringTheDefaultSettingsWritesAnEntry(): void
+    {
+        // Restoring the defaults, which can turn off required two-factor sign-in and the HTTPS settings, removed
+        // conf/settings.local with an event log line only.
+        $admin = $this->admin();
+        $this->saveDefaultSettings($admin);
+        $before = $this->newestEntry();
+
+        $admin->post('submit.php?type=reset_default_settings', array('token' => $this->token($admin)));
+
+        $this->assertFileDoesNotExist($this->server->dir . '/conf/settings.local');
+        $rows = $this->rowsAfter($before);
+        $this->assertCount(1, $rows);
+        $this->assertNull($rows[0]['case_id']);
+        $this->assertSame(array('level' => 'Admin', 'description' => 'Default settings restored.'), $this->payload($rows[0])['event']);
+    }
+
+    public function testDefaultSettingsAreNotRestoredWhenThatCanNotBeRecorded(): void
+    {
+        $this->expectLoggedError('the audit log could not be written');
+        $admin = $this->admin();
+        $this->saveDefaultSettings($admin);
+        $token = $this->token($admin);
+        try {
+            $this->withoutAuditFolder(function () use ($admin, $token) {
+                $admin->post('submit.php?type=reset_default_settings', array('token' => $token));
+                $this->assertFileExists($this->server->dir . '/conf/settings.local', 'Not restored without its entry.');
+            });
+        } finally {
+            $admin->post('submit.php?type=reset_default_settings', array('token' => $this->token($admin)));
+        }
+    }
+
     public function testRefusedMemoWritesNoEntry(): void
     {
         $this->expectLoggedError('which is not in this case');
