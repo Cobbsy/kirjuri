@@ -80,8 +80,8 @@ Pull requests #6 to #14 were merged with merge commits after green CI; #15 was o
   reported and recorded as saved when the file could not be written, and a user edit saved before its two-factor
   reset's entry. All four are fixed with tests. Then close #21 and #39 and delete `codex-review-base` and
   `codex-review-28`.
-  The audit log's second pull request (part 10 of the design, November 2026) has not had Codex's review: ask on it
-  when the owner says so.
+  #42, the audit log's second pull request (part 10 of the design, November 2026), has not had Codex's review: ask on
+  it when the owner says so.
 - **Findings of our own review (November 2026)** of the same diff, with code-review at high effort.
   Done (November 2026): search no longer lists cases, or their devices, that the user may not open,
   and the counts leave them out (a match told an outsider what a case's notes or suspect held, prefix
