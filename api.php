@@ -26,6 +26,14 @@ function return_with_code($i) {
 }
 
 
+/** A change refused because its audit log entry could not be written: nothing was saved, so the API answers 500. */
+function api_audit_refused(KirjuriAuditException $e): never {
+    event_log_write('0', 'Error', 'API: not saved: the audit log could not be written. ' . $e->getMessage());
+    return_with_code('500');
+    die;
+}
+
+
 // Set which year to read from, default to current year.
 if (!empty($_GET['year'])) {
     $year = (int) filter_numbers(substr($_GET['year'], 0, 4));
@@ -90,12 +98,16 @@ if ($key_found === false || (int) $_SESSION['user']['access'] > $required_access
             return_with_code('403');
         }
         try {
-            kirjuri_api_update_item($kirjuri_database, $request_id, $_POST);
-            $case_of_item = kirjuri_case_of($kirjuri_database, $request_id);
-            if ($case_of_item !== null) {
-                kirjuri_update_device_count($kirjuri_database, $case_of_item); // is_removed may have changed.
-            }
-            event_log_write('0', 'API', 'Updated UID' . $request_id . ': ' . implode(', ', array_map('filter_letters_and_numbers', array_keys($_POST))) . '.');
+            kirjuri_audited($kirjuri_database, function () use ($kirjuri_database, $request_id) {
+                kirjuri_api_update_item($kirjuri_database, $request_id, $_POST);
+                $case_of_item = kirjuri_case_of($kirjuri_database, $request_id);
+                if ($case_of_item !== null) {
+                    kirjuri_update_device_count($kirjuri_database, $case_of_item); // is_removed may have changed.
+                }
+                return array($case_of_item, 'API', 'Updated UID' . $request_id . ': ' . implode(', ', array_map('filter_letters_and_numbers', array_keys($_POST))) . '.');
+            }, $_POST);
+        } catch (KirjuriAuditException $e) {
+            api_audit_refused($e);
         } catch (Exception $e) {
             event_log_write('0', 'Error', 'API update failed: ' . $e->getMessage());
             return_with_code('500');
@@ -111,26 +123,32 @@ if ($key_found === false || (int) $_SESSION['user']['access'] > $required_access
             $_POST[$field] = (isset($_POST[$field]) && $_POST[$field] !== '') ? $_POST[$field] : null;
         }
         try {
-            $output = kirjuri_create_case($kirjuri_database, array(
-                    'case_name' => $_POST['case_name'],
-                    'case_file_number' => $_POST['case_file_number'],
-                    'forensic_investigator' => $_POST['forensic_investigator'],
-                    'phone_investigator' => $_POST['phone_investigator'],
-                    'case_investigator' => $_POST['case_investigator'],
-                    'case_investigator_unit' => $_POST['case_investigator_unit'],
-                    'case_investigator_tel' => $_POST['case_investigator_tel'],
-                    'case_investigation_lead' => $_POST['case_investigation_lead'],
-                    'case_confiscation_date' => $_POST['case_confiscation_date'],
-                    'case_crime' => $_POST['case_crime'],
-                    'classification' => $_POST['classification'],
-                    'case_suspect' => $_POST['case_suspect'],
-                    'case_request_description' => $_POST['case_request_description'],
-                    'case_urgency' => ($_POST['case_urgency'] === null) ? null : filter_numbers($_POST['case_urgency']),
-                    'case_urg_justification' => $_POST['case_urg_justification'],
-                    'case_requested_action' => $_POST['case_requested_action'],
-                    'case_contains_mob_dev' => ($_POST['case_contains_mob_dev'] === null) ? null : filter_numbers($_POST['case_contains_mob_dev']),
-                ));
-            event_log_write('0', 'API', 'Row inserted.');
+            $output = array();
+            kirjuri_audited($kirjuri_database, function () use ($kirjuri_database, &$output) {
+                $output = kirjuri_create_case($kirjuri_database, array(
+                        'case_name' => $_POST['case_name'],
+                        'case_file_number' => $_POST['case_file_number'],
+                        'forensic_investigator' => $_POST['forensic_investigator'],
+                        'phone_investigator' => $_POST['phone_investigator'],
+                        'case_investigator' => $_POST['case_investigator'],
+                        'case_investigator_unit' => $_POST['case_investigator_unit'],
+                        'case_investigator_tel' => $_POST['case_investigator_tel'],
+                        'case_investigation_lead' => $_POST['case_investigation_lead'],
+                        'case_confiscation_date' => $_POST['case_confiscation_date'],
+                        'case_crime' => $_POST['case_crime'],
+                        'classification' => $_POST['classification'],
+                        'case_suspect' => $_POST['case_suspect'],
+                        'case_request_description' => $_POST['case_request_description'],
+                        'case_urgency' => ($_POST['case_urgency'] === null) ? null : filter_numbers($_POST['case_urgency']),
+                        'case_urg_justification' => $_POST['case_urg_justification'],
+                        'case_requested_action' => $_POST['case_requested_action'],
+                        'case_contains_mob_dev' => ($_POST['case_contains_mob_dev'] === null) ? null : filter_numbers($_POST['case_contains_mob_dev']),
+                    ));
+                return array($output['id'], 'API', 'Added examination request ' . $output['case_id']
+                    . ($_POST['case_name'] === null ? '' : ' / ' . $_POST['case_name']) . ' through the API.');
+            }, $_POST);
+        } catch (KirjuriAuditException $e) {
+            api_audit_refused($e);
         } catch (Exception $e) {
             event_log_write('0', 'Error', 'API add failed: ' . $e->getMessage());
             return_with_code('500');

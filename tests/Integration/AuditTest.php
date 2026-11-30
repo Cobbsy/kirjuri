@@ -7,50 +7,13 @@ use PDO;
 /** The audit log chain as the pages write it: through the test installation's web server. */
 final class AuditTest extends IntegrationTestCase
 {
+    use AuditEntries;
+
     private const AUDIT_FAILED = 'Not saved: the change could not be recorded in the audit log. Tell an administrator.';
     private const SEALED = 'Audit log entry %s: sealed, in sequence and unchanged.';
     private const MISMATCH = 'This entry does not match the audit log\'s record of it: it was changed, replaced or sealed with another key.';
     private const OLD_UNRECORDED = 'An old entry that was not there when the audit log was chained. It may have been added since.';
     private const NOT_INDEXED = 'This entry is not in the audit log\'s record. Its change may have failed, or the record was cut.';
-
-    private function key(): ?string
-    {
-        return kirjuri_audit_key_string($this->server->dir . '/conf/audit_credentials.php');
-    }
-
-    /** The newest $count rows of the index, oldest first. */
-    private function newestRows(int $count): array
-    {
-        return array_reverse($this->server->pdo()->query('SELECT * FROM audit_chain ORDER BY entry DESC LIMIT ' . $count)->fetchAll(PDO::FETCH_ASSOC));
-    }
-
-    private function chainLength(): int
-    {
-        return (int) $this->server->pdo()->query('SELECT COUNT(*) FROM audit_chain')->fetchColumn();
-    }
-
-    private function entryFiles(): int
-    {
-        return count(glob($this->server->dir . '/logs/audit/*/*.log'));
-    }
-
-    private function open(array $row): array
-    {
-        $path = kirjuri_audit_entry_path($row['file'], $this->server->dir . '/logs/audit');
-        return kirjuri_audit_open_entry(file_get_contents($path), $row['file'], $this->key());
-    }
-
-    /** The description of the case log line that links to audit entry $stamp. */
-    private function caseLogDescription(int $caseId, string $stamp): ?string
-    {
-        foreach (file($this->server->dir . '/logs/cases/uid' . $caseId . '/events.log', FILE_IGNORE_NEW_LINES) as $line) {
-            $fields = str_getcsv($line, ';', '"', '');
-            if (($fields[6] ?? null) === $stamp) {
-                return $fields[3];
-            }
-        }
-        return null;
-    }
 
     private function requestDetails(string $name): array
     {
@@ -175,7 +138,7 @@ final class AuditTest extends IntegrationTestCase
         $path = $this->server->dir . '/logs/audit/170000/1700000000_OLD2.log';
         @mkdir(dirname($path));
         try {
-            file_put_contents($path, encrypt(json_encode(array('request_contents' => array('case_name' => 'An old case'))), $this->key()));
+            file_put_contents($path, encrypt(json_encode(array('request_contents' => array('case_name' => 'An old case'))), $this->auditKey()));
             $page = $admin->get('auditor.php?view=1700000000_OLD2.log');
             $this->assertSame(200, $page->status);
             $this->assertPageSays(self::OLD_UNRECORDED, $page->body);
@@ -195,7 +158,7 @@ final class AuditTest extends IntegrationTestCase
         $path = $this->server->dir . '/logs/audit/170000/' . $file;
         @mkdir(dirname($path));
         try {
-            file_put_contents($path, kirjuri_audit_seal_entry((int) $row['entry'] + 1, $row['fingerprint'], $file, array('entry' => (int) $row['entry'] + 1), $this->key()));
+            file_put_contents($path, kirjuri_audit_seal_entry((int) $row['entry'] + 1, $row['fingerprint'], $file, array('entry' => (int) $row['entry'] + 1), $this->auditKey()));
             $page = $admin->get('auditor.php?view=' . $file);
             $this->assertSame(200, $page->status);
             $this->assertPageSays(self::NOT_INDEXED, $page->body);

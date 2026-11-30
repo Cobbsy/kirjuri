@@ -4,6 +4,8 @@ namespace Kirjuri\Tests\Integration;
 
 final class ApiTest extends IntegrationTestCase
 {
+    use AuditEntries;
+
     private function apiKey(string $username): string
     {
         $query = $this->server->pdo()->prepare('SELECT * FROM users WHERE username = :username');
@@ -247,6 +249,71 @@ final class ApiTest extends IntegrationTestCase
         $response = $this->client()->get("api.php?operation=info&key=$key");
         $this->assertSame(403, $response->status);
         $this->assertSame('', trim($response->body));
+    }
+
+    public function testApiUpdateWritesAnEntry(): void
+    {
+        // Updates through the API were in the event log only, with no audit log entry.
+        $admin = $this->admin();
+        $caseId = $this->createCase($admin, $this->uniqueName('Api audited '));
+        $deviceId = $this->addDevice($admin, $caseId, $this->uniqueName('M'));
+        $username = $this->apiUser();
+        $before = $this->newestEntry();
+
+        $response = $this->client()->post('api.php?operation=update&id=' . $deviceId . '&key=' . $this->apiKey($username), array('device_model' => 'Audited by API'));
+
+        $this->assertSame(200, $response->status);
+        $rows = $this->rowsAfter($before);
+        $this->assertCount(1, $rows);
+        $this->assertSame((string) $caseId, $rows[0]['case_id'], 'A device\'s entry is about its case.');
+        $this->assertSame($username, $rows[0]['username']);
+        $payload = $this->payload($rows[0]);
+        $this->assertSame(array('level' => 'API', 'description' => 'Updated UID' . $deviceId . ': device_model.'), $payload['event']);
+        $this->assertSame($username, $payload['user']['username']);
+        $this->assertSame('Audited by API', $payload['request_contents']['device_model']);
+        $this->assertSame('Updated UID' . $deviceId . ': device_model.', $this->caseLogDescription($caseId, $rows[0]['file']), 'The case log links the entry.');
+    }
+
+    public function testApiAddWritesAnEntry(): void
+    {
+        $username = $this->apiUser();
+        $name = $this->uniqueName('Api added ');
+        $before = $this->newestEntry();
+
+        $response = $this->client()->post('api.php?operation=add&key=' . $this->apiKey($username), array('case_name' => $name, 'case_suspect' => 'X'));
+
+        $this->assertSame(200, $response->status);
+        $added = json_decode($response->body, true);
+        $rows = $this->rowsAfter($before);
+        $this->assertCount(1, $rows);
+        $this->assertSame($added['id'], $rows[0]['case_id']);
+        $this->assertSame($username, $rows[0]['username']);
+        $payload = $this->payload($rows[0]);
+        $description = 'Added examination request ' . $added['case_id'] . ' / ' . $name . ' through the API.';
+        $this->assertSame(array('level' => 'API', 'description' => $description), $payload['event']);
+        $this->assertSame($name, $payload['request_contents']['case_name']);
+        $this->assertSame($description, $this->caseLogDescription((int) $added['id'], $rows[0]['file']));
+    }
+
+    public function testApiChangesAreRefusedWhenTheyCanNotBeRecorded(): void
+    {
+        $this->expectLoggedError('the audit log could not be written');
+        $name = $this->uniqueName('Api kept ');
+        $caseId = $this->createCase($this->admin(), $name);
+        $key = $this->apiKey($this->apiUser());
+        $notAdded = $this->uniqueName('Api not added ');
+
+        $this->withoutAuditFolder(function () use ($caseId, $key, $name, $notAdded) {
+            $update = $this->client()->post('api.php?operation=update&id=' . $caseId . '&key=' . $key, array('case_name' => 'Changed by the API'));
+            $this->assertSame(500, $update->status);
+            $this->assertSame($name, $this->row($caseId)['case_name'], 'Not saved without its entry.');
+
+            $add = $this->client()->post('api.php?operation=add&key=' . $key, array('case_name' => $notAdded));
+            $this->assertSame(500, $add->status);
+            $query = $this->server->pdo()->prepare('SELECT COUNT(*) FROM exam_requests WHERE case_name = :name');
+            $query->execute(array(':name' => $notAdded));
+            $this->assertSame(0, (int) $query->fetchColumn(), 'Not added without its entry.');
+        });
     }
 
     private function apiKeyForAdmin(): string
