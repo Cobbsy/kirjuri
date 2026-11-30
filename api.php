@@ -1,7 +1,31 @@
 <?php
 
+// The API key is a password sent in the address, which the event log, the case log, the error log and every audit log
+// entry record. Take it out of the address before anything can log it: $_GET still holds it.
+if (isset($_SERVER['REQUEST_URI'])) {
+    $_SERVER['REQUEST_URI'] = api_uri_without_key((string) $_SERVER['REQUEST_URI']);
+}
+
 require_once './include_functions.php';
 require_once __DIR__ . '/lib/api.php';
+
+/** $uri with the value of every query parameter that PHP reads as "key" replaced by [removed]. */
+function api_uri_without_key($uri) {
+    $parts = explode('?', $uri, 2);
+    if (count($parts) < 2) {
+        return $uri;
+    }
+    $pairs = explode('&', $parts[1]);
+    foreach ($pairs as $i => $pair) {
+        // As PHP reads the name: decoded, without leading spaces, and "key[...]" is the key too.
+        $name = ltrim(urldecode(explode('=', $pair, 2)[0]), ' ');
+        if ($name === 'key' || strpos($name, 'key[') === 0) {
+            $pairs[$i] = 'key=[removed]';
+        }
+    }
+    return $parts[0] . '?' . implode('&', $pairs);
+}
+
 
 function api_case_access($id) {
     // The same rule as the pages, for the case that $id (a case or device UID) belongs to.
@@ -99,11 +123,12 @@ if ($key_found === false || (int) $_SESSION['user']['access'] > $required_access
         }
         try {
             kirjuri_audited($kirjuri_database, function () use ($kirjuri_database, $request_id) {
-                kirjuri_api_update_item($kirjuri_database, $request_id, $_POST);
                 $case_of_item = kirjuri_case_of($kirjuri_database, $request_id);
-                if ($case_of_item !== null) {
-                    kirjuri_update_device_count($kirjuri_database, $case_of_item); // is_removed may have changed.
+                if ($case_of_item === null) {
+                    return null; // No such case or device: nothing changes, so nothing is recorded.
                 }
+                kirjuri_api_update_item($kirjuri_database, $request_id, $_POST);
+                kirjuri_update_device_count($kirjuri_database, $case_of_item); // is_removed may have changed.
                 return array($case_of_item, 'API', 'Updated UID' . $request_id . ': ' . implode(', ', array_map('filter_letters_and_numbers', array_keys($_POST))) . '.');
             }, $_POST);
         } catch (KirjuriAuditException $e) {

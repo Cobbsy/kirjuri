@@ -183,7 +183,8 @@ Code improvements, in suggested order:
    default settings, and creating, changing and deleting user accounts and changing passwords (on the pages, with
    `bin/kirjuri` and for an LDAP account made at its first sign-in) write entries too, and are refused without them.
    A user edit, with its two-factor reset and the examiner rename, is one entry. A sign-in refused because its entry
-   can not be written keeps its code: a right code is used up, and a wrong one counted, only with its entry. Not in
+   can not be written keeps its code: a right code is used up, and a wrong one counted, only with its entry. The API's
+   key, which it takes in its address, is kept out of every log and entry (it had been in the event log). Not in
    the audit log, by design: messages, tool reservations and ordinary sign-ins. Not in it yet: saving the report notes
    template and the language editor, which write files with no event line either; upgrading an old SHA-256 password
    hash at sign-in, which keeps the same password; and the LDAP path, which is not tested end to end (CI has no

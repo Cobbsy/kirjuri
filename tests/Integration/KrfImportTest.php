@@ -6,12 +6,12 @@ final class KrfImportTest extends IntegrationTestCase
 {
     use AuditEntries;
 
-    private function upload(HttpClient $client, string $contents): Response
+    private function upload(HttpClient $client, string $contents, array $fields = array()): Response
     {
         $file = tempnam(sys_get_temp_dir(), 'krf');
         file_put_contents($file, $contents);
         try {
-            return $client->post('import_krf.php', array(
+            return $client->post('import_krf.php', $fields + array(
                     'token' => $this->token($client),
                     'fileToUpload[0]' => new \CURLFile($file, 'application/x-gzip', 'case.krf'),
                 ), true);
@@ -221,6 +221,21 @@ final class KrfImportTest extends IntegrationTestCase
         $this->assertSame('Imported case from file: case.krf', $this->caseLogDescription($newId, $rows[0]['file']));
         $imported = file($this->server->dir . '/logs/cases/uid' . $newId . '/events.log', FILE_IGNORE_NEW_LINES);
         $this->assertSame(file($history, FILE_IGNORE_NEW_LINES), array_slice($imported, 0, -1));
+    }
+
+    public function testTheEntryRecordsTheFileAsReceived(): void
+    {
+        // Posted fields took the place of what the server recorded about the file, so the importer chose its SHA-256.
+        $admin = $this->admin();
+        $contents = gzencode(json_encode($this->exportCase($admin, $this->uniqueName('Forged import '))));
+        $before = $this->newestEntry();
+
+        $this->upload($admin, $contents, array('krf_file[name]' => 'forged.krf', 'krf_file[size]' => '1', 'krf_file[sha256]' => str_repeat('0', 64)));
+
+        $rows = $this->rowsAfter($before);
+        $this->assertCount(1, $rows);
+        $this->assertSame(array('name' => 'case.krf', 'size' => strlen($contents), 'sha256' => hash('sha256', $contents)),
+            $this->payload($rows[0])['request_contents']['krf_file']);
     }
 
     public function testImportIsRefusedWhenItCanNotBeRecorded(): void

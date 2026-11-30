@@ -226,8 +226,8 @@ case 'remove_attachment':
             return null; // Removed by another request in the meantime.
         }
         return array($file['request_id'], 'Remove', 'Attachment removed: ' . $file['name'] . ', file sha256: ' . $file['hash']);
-    }, $_POST + array('removed_attachment' => array('id' => (int) $file['id'], 'name' => $file['name'], 'size' => (int) $file['size'],
-        'sha256' => $file['hash'], 'upload_entry' => $file['attr_1'])));
+    }, array_replace($_POST, array('removed_attachment' => array('id' => (int) $file['id'], 'name' => $file['name'], 'size' => (int) $file['size'],
+        'sha256' => $file['hash'], 'upload_entry' => $file['attr_1'])))); // Not a posted field of the same name.
     header('Location: edit_request.php?case=' . $file['request_id']);
     die;
 }

@@ -74,7 +74,8 @@ final class AttachmentTest extends IntegrationTestCase
         $uploadEntry = (string) $this->server->pdo()->query('SELECT attr_1 FROM attachments WHERE id = ' . $fileId)->fetchColumn();
         $before = $this->newestEntry();
 
-        $admin->post('submit.php?type=remove_attachment&file=' . $fileId, $tokens);
+        // Fields of the same name in the form do not take the place of what the server records.
+        $admin->post('submit.php?type=remove_attachment&file=' . $fileId, $tokens + array('removed_attachment' => array('sha256' => 'forged', 'upload_entry' => 'forged.log')));
 
         $this->assertSame(array(), $this->attachments($caseId));
         $rows = $this->rowsAfter($before);

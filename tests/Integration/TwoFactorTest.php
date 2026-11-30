@@ -267,6 +267,33 @@ final class TwoFactorTest extends IntegrationTestCase
         $this->assertSame('index.php', $this->enterCode($this->signInWithPassword($username), $code)->location(), 'The code still works.');
     }
 
+    public function testWhileTheLogCanNotBeWrittenAWrongCodeIsAnsweredLikeARightOne(): void
+    {
+        // A wrong code is counted together with its entry, so it is not counted while the entry can not be written,
+        // and the answer does not tell a right code from a wrong one.
+        $this->expectLoggedError('the audit log could not be written');
+        [$username, $secret] = $this->userWithTwoFactor();
+        $this->forgetUsedCodes($username);
+        $right = $this->signInWithPassword($username);
+        $wrong = $this->signInWithPassword($username);
+        $tokens = array($this->pendingToken($right), $this->pendingToken($wrong));
+        $code = $this->code($secret);
+        $wrongCode = str_pad((string) ((intval($code) + 500000) % 1000000), 6, '0', STR_PAD_LEFT);
+
+        $this->withoutAuditFolder(function () use ($right, $wrong, $tokens, $code, $wrongCode) {
+            $rightAnswer = $right->post('submit.php?type=two_factor_code', array('token' => $tokens[0], 'two_factor_code' => $code));
+            $wrongAnswer = $wrong->post('submit.php?type=two_factor_code', array('token' => $tokens[1], 'two_factor_code' => $wrongCode));
+            $this->assertSame($rightAnswer->location(), $wrongAnswer->location());
+            foreach (array($right, $wrong) as $client) {
+                $page = $client->get('login.php')->body;
+                $this->assertShows($this->lang['audit_failed'], $page);
+                $this->assertStringNotContainsString(htmlspecialchars($this->lang['two_factor_wrong_code'], ENT_QUOTES), $page);
+            }
+        });
+
+        $this->assertSame('0', $this->twoFactorRow($username)['wrong_codes']);
+    }
+
     public function testSetUpIsNotSavedWithoutItsEntry(): void
     {
         $this->expectLoggedError('the audit log could not be written');
@@ -488,6 +515,7 @@ final class TwoFactorTest extends IntegrationTestCase
         $this->server->pdo()->prepare('UPDATE exam_requests SET forensic_investigator = (SELECT name FROM users WHERE username = :username) WHERE id = :id')
             ->execute(array(':username' => $username, ':id' => $caseId));
         $this->assertNotNull($this->row($caseId)['forensic_investigator']);
+        $oldName = $this->row($caseId)['forensic_investigator'];
         $before = $this->newestEntry();
 
         $admin->post('submit.php?type=create_user', array('name' => 'Renamed Person', 'password' => 'a-new-password-1', 'reset_two_factor' => 'reset')
@@ -496,8 +524,10 @@ final class TwoFactorTest extends IntegrationTestCase
         $rows = $this->rowsAfter($before);
         $this->assertCount(1, $rows);
         $this->assertSame(array('level' => 'Update', 'description' => 'User modified: ' . $username . ', access level 1. Password changed for user ' . $username
-            . '. Two-factor sign-in reset for ' . $username . ' by admin. Their sessions ended.'), $this->payload($rows[0])['event']);
+            . '. Two-factor sign-in reset for ' . $username . ' by admin. Their sessions ended. Examiner ' . $oldName . ' renamed to Renamed Person in 1 case.'),
+            $this->payload($rows[0])['event']);
         $this->assertSame('reset', $this->payload($rows[0])['request_contents']['reset_two_factor']);
+        $this->assertSame(array($caseId), $this->payload($rows[0])['request_contents']['examiner_renamed_in'], 'The entry names the cases.');
         $this->assertNull($this->twoFactorRow($username));
         $this->assertSame('Renamed Person', $this->row($caseId)['forensic_investigator'], 'The cases follow the rename.');
         $this->assertSame('login.php', $client->get('index.php')->location(), 'Their sessions ended.');

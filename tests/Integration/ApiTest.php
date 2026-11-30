@@ -295,6 +295,44 @@ final class ApiTest extends IntegrationTestCase
         $this->assertSame($description, $this->caseLogDescription((int) $added['id'], $rows[0]['file']));
     }
 
+    public function testTheApiKeyIsKeptOutOfTheLogs(): void
+    {
+        // The key is sent in the address, which the event log, the case log and every audit log entry record: it was
+        // sealed into the audit log for good, and the case log took it into KRF exports, which view-only users download.
+        $caseId = $this->createCase($this->admin(), $this->uniqueName('Api key '));
+        $key = $this->apiKey($this->apiUser());
+        $events = count($this->server->eventLog());
+        $errors = count($this->server->errorLog());
+        $before = $this->newestEntry();
+
+        $this->client()->post('api.php?operation=update&id=' . $caseId . '&key=' . $key, array('case_suspect' => 'First'));
+        $this->client()->post('api.php?operation=update&id=' . $caseId . '&k%65y=' . $key, array('case_suspect' => 'Second')); // The same name to PHP.
+        $this->assertSame(500, $this->client()->post('api.php?operation=update&id=' . $caseId . '&key=' . $key, array('no_such_column' => 'x'))->status);
+        $this->expectLoggedError('API update failed');
+
+        $this->assertSame('Second', $this->row($caseId)['case_suspect'], 'Both keys were accepted.');
+        $rows = $this->rowsAfter($before);
+        $this->assertCount(2, $rows);
+        foreach ($rows as $row) {
+            $this->assertStringNotContainsString($key, json_encode($this->payload($row)));
+            $this->assertStringContainsString('key=[removed]', $this->payload($row)['user']['request_uri']);
+        }
+        $this->assertStringNotContainsString($key, file_get_contents($this->server->dir . '/logs/cases/uid' . $caseId . '/events.log'));
+        $this->assertStringNotContainsString($key, implode("\n", array_slice($this->server->eventLog(), $events)));
+        $this->assertStringNotContainsString($key, implode("\n", array_slice($this->server->errorLog(), $errors)));
+    }
+
+    public function testUpdatingAnItemThatDoesNotExistWritesNoEntry(): void
+    {
+        $key = $this->apiKey($this->apiUser());
+        $missing = (int) $this->server->pdo()->query('SELECT MAX(id) FROM exam_requests')->fetchColumn() + 1000;
+        $before = $this->newestEntry();
+
+        $this->client()->post('api.php?operation=update&id=' . $missing . '&key=' . $key, array('case_suspect' => 'Nobody'));
+
+        $this->assertSame(array(), $this->rowsAfter($before), 'Nothing changed, so nothing is recorded.');
+    }
+
     public function testApiChangesAreRefusedWhenTheyCanNotBeRecorded(): void
     {
         $this->expectLoggedError('the audit log could not be written');

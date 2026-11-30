@@ -111,7 +111,10 @@ final class DeviceAccessTest extends IntegrationTestCase
         $this->assertSame((string) $this->ownDevice, $this->row($media)['device_host_id']);
         $this->user->post($detach, $this->ownTokens());
         $this->assertSame('0', $this->row($media)['device_host_id']);
-        $this->user->post($detach, $this->ownTokens()); // Not attached: nothing changes, so nothing is recorded.
+        // Not attached: nothing changes, so nothing is recorded. (An older update time, so that only the device's host
+        // decides whether the row changes.)
+        $this->server->pdo()->exec("UPDATE exam_requests SET last_updated = '2020-01-01 00:00:00' WHERE id = " . $media);
+        $this->user->post($detach, $this->ownTokens());
 
         $rows = $this->rowsAfter($before);
         $this->assertSame(array((string) $this->ownCase, (string) $this->ownCase), array_column($rows, 'case_id'));

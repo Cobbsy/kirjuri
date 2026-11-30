@@ -82,8 +82,13 @@ case 'create_user':
                             'note' => 'User modified by ' . $_SESSION['user']['username'] . ' at ' . date('Y-m-d H:i'),
                             'ip_access' => $ip_json,
                         ));
-                    kirjuri_rename_examiner($kirjuri_database, $user['name'], $new_name);
-                    return array(null, 'Update', $description);
+                    $renamed_in = kirjuri_rename_examiner($kirjuri_database, $user['name'], $new_name);
+                    if ($renamed_in !== array()) {
+                        $description .= ' Examiner ' . $user['name'] . ' renamed to ' . $new_name . ' in ' . count($renamed_in) . ' '
+                            . (count($renamed_in) === 1 ? 'case' : 'cases') . '.';
+                    }
+                    // The cases are named in the entry, as they are not about one case.
+                    return array(null, 'Update', $description, array_replace($_POST, array('examiner_renamed_in' => $renamed_in)));
                 }, $_POST);
                 if ($was_reset) {
                     // A lost phone: the account signs in with its password alone until it sets two-factor sign-in up again,

@@ -109,7 +109,7 @@ try {
 
         kirjuri_update_device_count($kirjuri_database, $new_parent['id']);
         return array($new_parent['id'], 'Add', 'Imported case from file: ' . $krf_file['name']);
-    }, $_POST + array('krf_file' => $krf_file));
+    }, array_replace($_POST, array('krf_file' => $krf_file))); // A posted krf_file does not take the place of this one.
 } catch (KirjuriAuditException $e) {
     kirjuri_audit_refused($e, false); // Not dispatched by submit.php, which catches it for the other pages.
 }
