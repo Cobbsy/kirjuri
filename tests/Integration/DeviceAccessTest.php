@@ -8,6 +8,8 @@ namespace Kirjuri\Tests\Integration;
  */
 final class DeviceAccessTest extends IntegrationTestCase
 {
+    use AuditEntries;
+
     private HttpClient $user;
     private int $ownCase;
     private int $ownDevice;
@@ -95,6 +97,42 @@ final class DeviceAccessTest extends IntegrationTestCase
 
         $this->user->post('submit.php?type=device_attach&uid=' . $this->ownDevice . '&returnid=' . $this->ownCase, $this->ownTokens() + array('isanta' => (string) $this->restrictedDevice));
         $this->assertSame('0', $this->row($this->ownDevice)['device_host_id'], 'The host must be a device of the same case.');
+    }
+
+    public function testAttachingAndDetachingWriteEntries(): void
+    {
+        // Neither wrote an audit log entry or a case log line.
+        $media = $this->addDevice($this->admin(), $this->ownCase, $this->uniqueName('Media'));
+        $attach = 'submit.php?type=device_attach&uid=' . $media . '&returnid=' . $this->ownCase;
+        $detach = 'submit.php?type=device_detach&uid=' . $media . '&returnid=' . $this->ownCase;
+        $before = $this->newestEntry();
+
+        $this->user->post($attach, $this->ownTokens() + array('isanta' => (string) $this->ownDevice));
+        $this->assertSame((string) $this->ownDevice, $this->row($media)['device_host_id']);
+        $this->user->post($detach, $this->ownTokens());
+        $this->assertSame('0', $this->row($media)['device_host_id']);
+        $this->user->post($detach, $this->ownTokens()); // Not attached: nothing changes, so nothing is recorded.
+
+        $rows = $this->rowsAfter($before);
+        $this->assertSame(array((string) $this->ownCase, (string) $this->ownCase), array_column($rows, 'case_id'));
+        $attached = 'Attached device UID' . $media . ' to UID' . $this->ownDevice . '.';
+        $detached = 'Detached device UID' . $media . '.';
+        $this->assertSame(array('level' => 'Update', 'description' => $attached), $this->payload($rows[0])['event']);
+        $this->assertSame(array('level' => 'Update', 'description' => $detached), $this->payload($rows[1])['event']);
+        $this->assertSame($attached, $this->caseLogDescription($this->ownCase, $rows[0]['file']));
+        $this->assertSame($detached, $this->caseLogDescription($this->ownCase, $rows[1]['file']));
+    }
+
+    public function testAttachingIsRefusedWhenItCanNotBeRecorded(): void
+    {
+        $this->expectLoggedError('the audit log could not be written');
+        $media = $this->addDevice($this->admin(), $this->ownCase, $this->uniqueName('Media'));
+        $tokens = $this->ownTokens();
+
+        $this->withoutAuditFolder(function () use ($media, $tokens) {
+            $this->user->post('submit.php?type=device_attach&uid=' . $media . '&returnid=' . $this->ownCase, $tokens + array('isanta' => (string) $this->ownDevice));
+            $this->assertSame('0', $this->row($media)['device_host_id'], 'Not attached without its entry.');
+        });
     }
 
     public function testRemovingAndStatusChangesStayWithinTheCase(): void

@@ -60,8 +60,10 @@ function kirjuri_attach_device(PDO $db, $case_id, $device_id, $host_id) {
 }
 
 
+/** Detach a device of $case_id from its host. Returns whether it was attached. */
 function kirjuri_detach_device(PDO $db, $case_id, $device_id) {
-    $query = $db->prepare('UPDATE exam_requests SET device_host_id = "0", last_updated = NOW() WHERE id = :id AND parent_id = :case AND id != parent_id');
+    $query = $db->prepare('UPDATE exam_requests SET device_host_id = "0", last_updated = NOW()
+        WHERE id = :id AND parent_id = :case AND id != parent_id AND device_host_id != "0"');
     $query->execute(array(':id' => $device_id, ':case' => $case_id));
     if ($query->rowCount() === 0) {
         return false;
