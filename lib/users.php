@@ -103,12 +103,19 @@ function kirjuri_update_user(PDO $db, $user_id, array $account) {
 }
 
 
-/** Cases name their examiners by real name, so follow a rename. */
+/** Cases name their examiners by real name, so follow a rename. Returns the UIDs of the cases whose examiner changed. */
 function kirjuri_rename_examiner(PDO $db, $old_name, $new_name) {
+    if ((string) $old_name === (string) $new_name) {
+        return array();
+    }
+    $query = $db->prepare('SELECT id FROM exam_requests WHERE forensic_investigator = :oldname OR phone_investigator = :oldname2 ORDER BY id');
+    $query->execute(array(':oldname' => $old_name, ':oldname2' => $old_name));
+    $cases = array_map('intval', $query->fetchAll(PDO::FETCH_COLUMN));
     foreach (array('forensic_investigator', 'phone_investigator') as $column) {
         $query = $db->prepare('UPDATE exam_requests SET ' . $column . ' = :name WHERE ' . $column . ' = :oldname');
         $query->execute(array(':name' => $new_name, ':oldname' => $old_name));
     }
+    return $cases;
 }
 
 

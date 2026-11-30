@@ -416,8 +416,30 @@ function kirjuri_two_factor_audit_request($event, $username, array $details = ar
 
 
 /**
- * Record a use of two-factor sign-in that has already happened (a code accepted or refused) in the audit log and the
- * event log. Throws KirjuriAuditException when the entry can not be written, before the sign-in goes on.
+ * What a code entered at sign-in records in the audit log, for kirjuri_audited(): array(null, level, description,
+ * request) for a right code (used up) or a wrong one (counted), or null for a check that changed nothing (blocked,
+ * unavailable, off). $check is kirjuri_two_factor_check_code()'s or kirjuri_two_factor_use_recovery_code()'s result.
+ * The request never holds the code.
+ */
+function kirjuri_two_factor_sign_in_event(array $check, $recovery, $username) {
+    if ($check['result'] === 'ok') {
+        return $recovery
+            ? array(null, 'Auth', 'Recovery code used by ' . $username . ', ' . $check['left'] . ' left.',
+                kirjuri_two_factor_audit_request('recovery code used', $username, array('recovery_codes_left' => $check['left'])))
+            : array(null, 'Auth', 'Two-factor code accepted for ' . $username . '.', kirjuri_two_factor_audit_request('code accepted', $username));
+    }
+    if ($check['result'] === 'wrong') {
+        return array(null, 'Auth', 'Wrong two-factor ' . ($recovery ? 'recovery code' : 'code') . ' for ' . $username . ', ' . $check['wrong_codes'] . ' in a row.',
+            kirjuri_two_factor_audit_request('wrong code', $username, array('kind' => $recovery ? 'recovery code' : 'code', 'wrong_codes_in_a_row' => $check['wrong_codes'])));
+    }
+    return null;
+}
+
+
+/**
+ * Record a consequence of two-factor sign-in that has already been saved (an account blocked by the wrong code that
+ * kirjuri_two_factor_sign_in_event() recorded) in the audit log and the event log. Throws KirjuriAuditException when the
+ * entry can not be written, before the sign-in goes on.
  */
 function kirjuri_two_factor_log(PDO $db, $description, $event, $username, array $details = array(), $level = 'Auth') {
     kirjuri_audit($db, null, $level, $description, kirjuri_two_factor_audit_request($event, $username, $details));

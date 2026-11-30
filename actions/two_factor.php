@@ -22,17 +22,19 @@ case 'two_factor_code':
         die;
     }
     $recovery = isset($_POST['recovery_code']) && is_string($_POST['recovery_code']) && trim($_POST['recovery_code']) !== '';
-    $check = $recovery
-        ? kirjuri_two_factor_use_recovery_code($kirjuri_database, $user['id'], $_POST['recovery_code'])
-        : kirjuri_two_factor_check_code($kirjuri_database, $user['id'], isset($_POST['two_factor_code']) ? (string) $_POST['two_factor_code'] : '', time());
+    // What the check changes (a right code used up, a wrong one counted) is saved together with its audit log entry, or
+    // not at all: a sign-in refused because the entry can not be written leaves a right code usable. The entry records
+    // what happened, never the code ($_POST holds it).
+    $check = array();
+    kirjuri_audited($kirjuri_database, function () use ($kirjuri_database, $user, $recovery, &$check) {
+        $check = $recovery
+            ? kirjuri_two_factor_use_recovery_code($kirjuri_database, $user['id'], $_POST['recovery_code'])
+            : kirjuri_two_factor_check_code($kirjuri_database, $user['id'], isset($_POST['two_factor_code']) ? (string) $_POST['two_factor_code'] : '', time());
+        return kirjuri_two_factor_sign_in_event($check, $recovery, $user['username']);
+    }, array());
 
     if ($check['result'] === 'ok') {
         login_throttle_release($attempt['ip']);
-        if ($recovery) {
-            kirjuri_two_factor_log($kirjuri_database, 'Recovery code used by ' . $user['username'] . ', ' . $check['left'] . ' left.', 'recovery code used', $user['username'], array('recovery_codes_left' => $check['left']));
-        } else {
-            kirjuri_two_factor_log($kirjuri_database, 'Two-factor code accepted for ' . $user['username'] . '.', 'code accepted', $user['username']);
-        }
         if (!kirjuri_two_factor_finish($user)) {
             header('Location: login.php');
             die;
@@ -52,8 +54,6 @@ case 'two_factor_code':
 
     if ($check['result'] === 'wrong') {
         // The attempt stays counted.
-        kirjuri_two_factor_log($kirjuri_database, 'Wrong two-factor ' . ($recovery ? 'recovery code' : 'code') . ' for ' . $user['username'] . ', ' . $check['wrong_codes'] . ' in a row.',
-            'wrong code', $user['username'], array('kind' => $recovery ? 'recovery code' : 'code', 'wrong_codes_in_a_row' => $check['wrong_codes']));
         if ($check['wrong_codes'] === TWO_FACTOR_MAX_WRONG) {
             kirjuri_two_factor_log($kirjuri_database, 'Codes from the authenticator app are refused for ' . $user['username'] . ' after ' . TWO_FACTOR_MAX_WRONG
                 . ' wrong codes in a row, until an administrator resets two-factor sign-in or runs bin/kirjuri user:unlock. Someone else may know the password.',

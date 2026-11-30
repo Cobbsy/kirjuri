@@ -80,6 +80,8 @@ Pull requests #6 to #14 were merged with merge commits after green CI; #15 was o
   reported and recorded as saved when the file could not be written, and a user edit saved before its two-factor
   reset's entry. All four are fixed with tests. Then close #21 and #39 and delete `codex-review-base` and
   `codex-review-28`.
+  #42, the audit log's second pull request (part 10 of the design, November 2026), has not had Codex's review: ask on
+  it when the owner says so.
 - **Findings of our own review (November 2026)** of the same diff, with code-review at high effort.
   Done (November 2026): search no longer lists cases, or their devices, that the user may not open,
   and the counts leave them out (a match told an outsider what a case's notes or suspect held, prefix
@@ -176,9 +178,17 @@ Code improvements, in suggested order:
    and authenticated nothing), chained by the previous entry's SHA-256 and indexed in the database, so an edited,
    removed, reordered or added entry shows in `bin/kirjuri audit:verify`. A change whose entry can not be written is
    refused. Case reports and database backups carry checkpoints that the log can be checked against later. Old entries
-   are kept and fingerprinted, not re-encrypted. Still to do, in the next pull request (part 10 of the design): entries
-   for the API, KRF imports, removing an attachment, attaching and detaching devices, and user accounts, which write
-   none today.
+   are kept and fingerprinted, not re-encrypted. Done in the second pull request (November 2026, part 10 of the design):
+   the API's updates and additions, KRF imports, removing an attachment, attaching and detaching devices, restoring the
+   default settings, and creating, changing and deleting user accounts and changing passwords (on the pages, with
+   `bin/kirjuri` and for an LDAP account made at its first sign-in) write entries too, and are refused without them.
+   A user edit, with its two-factor reset and the examiner rename, is one entry. A sign-in refused because its entry
+   can not be written keeps its code: a right code is used up, and a wrong one counted, only with its entry. The API's
+   key, which it takes in its address, is kept out of every log and entry (it had been in the event log). Not in
+   the audit log, by design: messages, tool reservations and ordinary sign-ins. Not in it yet: saving the report notes
+   template and the language editor, which write files with no event line either; upgrading an old SHA-256 password
+   hash at sign-in, which keeps the same password; and the LDAP path, which is not tested end to end (CI has no
+   directory server).
 3. A stronger password rule than 8 characters, or a check against known breached passwords.
 4. Done (November 2026): HTTPS settings (`lib/https.php`). `https_address` moves pages opened over plain HTTP to
    Kirjuri's HTTPS address before a session cookie is sent (302, or 307 for a form), and `hsts_max_age` sends

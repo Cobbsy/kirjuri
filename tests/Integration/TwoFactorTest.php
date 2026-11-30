@@ -5,6 +5,8 @@ namespace Kirjuri\Tests\Integration;
 /** Two-factor sign-in against a real installation: the code step, setup, recovery codes, the admin controls and logs. */
 final class TwoFactorTest extends IntegrationTestCase
 {
+    use AuditEntries;
+
     private const PASSWORD = 'correct-password';
 
     private array $lang;
@@ -228,6 +230,70 @@ final class TwoFactorTest extends IntegrationTestCase
         });
     }
 
+    public function testARefusedSignInLeavesTheRecoveryCodeUsable(): void
+    {
+        // The recovery code was deleted before the sign-in's audit log entry was written, in a transaction of its own, so a
+        // sign-in refused because the entry could not be written used the code up.
+        $this->expectLoggedError('the audit log could not be written');
+        [$username, , $codes] = $this->userWithTwoFactor();
+        $client = $this->signInWithPassword($username);
+        $token = $this->pendingToken($client);
+
+        $this->withoutAuditFolder(function () use ($client, $token, $codes) {
+            $client->post('submit.php?type=two_factor_code', array('token' => $token, 'recovery_code' => $codes[0]));
+            $this->assertSame('login.php', $client->get('index.php')->location(), 'No sign-in without its audit log entry.');
+        });
+
+        $this->assertSame(TWO_FACTOR_RECOVERY_CODES, $this->recoveryCodesLeft($username));
+        $this->assertSame('two_factor.php', $this->enterCode($this->signInWithPassword($username), $codes[0], 'recovery_code')->location(), 'The code still works.');
+    }
+
+    public function testARefusedSignInLeavesTheAppCodeUsable(): void
+    {
+        // The same for a code from the app: it was marked as used before its entry was written.
+        $this->expectLoggedError('the audit log could not be written');
+        [$username, $secret] = $this->userWithTwoFactor();
+        $this->forgetUsedCodes($username);
+        $client = $this->signInWithPassword($username);
+        $token = $this->pendingToken($client);
+        $code = $this->code($secret);
+
+        $this->withoutAuditFolder(function () use ($client, $token, $code) {
+            $client->post('submit.php?type=two_factor_code', array('token' => $token, 'two_factor_code' => $code));
+            $this->assertSame('login.php', $client->get('index.php')->location(), 'No sign-in without its audit log entry.');
+        });
+
+        $this->assertSame('0', $this->twoFactorRow($username)['last_step'], 'Not marked as used.');
+        $this->assertSame('index.php', $this->enterCode($this->signInWithPassword($username), $code)->location(), 'The code still works.');
+    }
+
+    public function testWhileTheLogCanNotBeWrittenAWrongCodeIsAnsweredLikeARightOne(): void
+    {
+        // A wrong code is counted together with its entry, so it is not counted while the entry can not be written,
+        // and the answer does not tell a right code from a wrong one.
+        $this->expectLoggedError('the audit log could not be written');
+        [$username, $secret] = $this->userWithTwoFactor();
+        $this->forgetUsedCodes($username);
+        $right = $this->signInWithPassword($username);
+        $wrong = $this->signInWithPassword($username);
+        $tokens = array($this->pendingToken($right), $this->pendingToken($wrong));
+        $code = $this->code($secret);
+        $wrongCode = str_pad((string) ((intval($code) + 500000) % 1000000), 6, '0', STR_PAD_LEFT);
+
+        $this->withoutAuditFolder(function () use ($right, $wrong, $tokens, $code, $wrongCode) {
+            $rightAnswer = $right->post('submit.php?type=two_factor_code', array('token' => $tokens[0], 'two_factor_code' => $code));
+            $wrongAnswer = $wrong->post('submit.php?type=two_factor_code', array('token' => $tokens[1], 'two_factor_code' => $wrongCode));
+            $this->assertSame($rightAnswer->location(), $wrongAnswer->location());
+            foreach (array($right, $wrong) as $client) {
+                $page = $client->get('login.php')->body;
+                $this->assertShows($this->lang['audit_failed'], $page);
+                $this->assertStringNotContainsString(htmlspecialchars($this->lang['two_factor_wrong_code'], ENT_QUOTES), $page);
+            }
+        });
+
+        $this->assertSame('0', $this->twoFactorRow($username)['wrong_codes']);
+    }
+
     public function testSetUpIsNotSavedWithoutItsEntry(): void
     {
         $this->expectLoggedError('the audit log could not be written');
@@ -437,6 +503,35 @@ final class TwoFactorTest extends IntegrationTestCase
         $this->assertNotNull($this->twoFactorRow($username), 'Not reset.');
         $this->assertSame($before, $name(), 'Not renamed either.');
         $this->assertNotSame('login.php', $client->get('index.php')->location(), 'Still signed in: the password did not change.');
+    }
+
+    public function testAUserEditWithATwoFactorResetIsOneChange(): void
+    {
+        // The reset was saved with an entry of its own, and the rest of the edit afterwards, in another transaction and
+        // without one, so the two could be saved apart.
+        [$username, , , $client] = $this->userWithTwoFactor();
+        $admin = $this->admin();
+        $caseId = $this->createCase($admin, $this->uniqueName('Examined '));
+        $this->server->pdo()->prepare('UPDATE exam_requests SET forensic_investigator = (SELECT name FROM users WHERE username = :username) WHERE id = :id')
+            ->execute(array(':username' => $username, ':id' => $caseId));
+        $this->assertNotNull($this->row($caseId)['forensic_investigator']);
+        $oldName = $this->row($caseId)['forensic_investigator'];
+        $before = $this->newestEntry();
+
+        $admin->post('submit.php?type=create_user', array('name' => 'Renamed Person', 'password' => 'a-new-password-1', 'reset_two_factor' => 'reset')
+            + $this->userForm($username, KirjuriServer::ADMIN_PASSWORD, $this->token($admin)));
+
+        $rows = $this->rowsAfter($before);
+        $this->assertCount(1, $rows);
+        $this->assertSame(array('level' => 'Update', 'description' => 'User modified: ' . $username . ', access level 1. Password changed for user ' . $username
+            . '. Two-factor sign-in reset for ' . $username . ' by admin. Their sessions ended. Examiner ' . $oldName . ' renamed to Renamed Person in 1 case.'),
+            $this->payload($rows[0])['event']);
+        $this->assertSame('reset', $this->payload($rows[0])['request_contents']['reset_two_factor']);
+        $this->assertSame(array($caseId), $this->payload($rows[0])['request_contents']['examiner_renamed_in'], 'The entry names the cases.');
+        $this->assertNull($this->twoFactorRow($username));
+        $this->assertSame('Renamed Person', $this->row($caseId)['forensic_investigator'], 'The cases follow the rename.');
+        $this->assertSame('login.php', $client->get('index.php')->location(), 'Their sessions ended.');
+        $this->login($username, 'a-new-password-1');
     }
 
     public function testDeletingAUserDeletesTheirTwoFactorSignIn(): void

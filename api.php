@@ -1,7 +1,31 @@
 <?php
 
+// The API key is a password sent in the address, which the event log, the case log, the error log and every audit log
+// entry record. Take it out of the address before anything can log it: $_GET still holds it.
+if (isset($_SERVER['REQUEST_URI'])) {
+    $_SERVER['REQUEST_URI'] = api_uri_without_key((string) $_SERVER['REQUEST_URI']);
+}
+
 require_once './include_functions.php';
 require_once __DIR__ . '/lib/api.php';
+
+/** $uri with the value of every query parameter that PHP reads as "key" replaced by [removed]. */
+function api_uri_without_key($uri) {
+    $parts = explode('?', $uri, 2);
+    if (count($parts) < 2) {
+        return $uri;
+    }
+    $pairs = explode('&', $parts[1]);
+    foreach ($pairs as $i => $pair) {
+        // As PHP reads the name: decoded, without leading spaces, and "key[...]" is the key too.
+        $name = ltrim(urldecode(explode('=', $pair, 2)[0]), ' ');
+        if ($name === 'key' || strpos($name, 'key[') === 0) {
+            $pairs[$i] = 'key=[removed]';
+        }
+    }
+    return $parts[0] . '?' . implode('&', $pairs);
+}
+
 
 function api_case_access($id) {
     // The same rule as the pages, for the case that $id (a case or device UID) belongs to.
@@ -23,6 +47,14 @@ function return_with_code($i) {
         header('X-Message: Fields updated.');
         die;
     }
+}
+
+
+/** A change refused because its audit log entry could not be written: nothing was saved, so the API answers 500. */
+function api_audit_refused(KirjuriAuditException $e): never {
+    event_log_write('0', 'Error', 'API: not saved: the audit log could not be written. ' . $e->getMessage());
+    return_with_code('500');
+    die;
 }
 
 
@@ -90,12 +122,17 @@ if ($key_found === false || (int) $_SESSION['user']['access'] > $required_access
             return_with_code('403');
         }
         try {
-            kirjuri_api_update_item($kirjuri_database, $request_id, $_POST);
-            $case_of_item = kirjuri_case_of($kirjuri_database, $request_id);
-            if ($case_of_item !== null) {
+            kirjuri_audited($kirjuri_database, function () use ($kirjuri_database, $request_id) {
+                $case_of_item = kirjuri_case_of($kirjuri_database, $request_id);
+                if ($case_of_item === null) {
+                    return null; // No such case or device: nothing changes, so nothing is recorded.
+                }
+                kirjuri_api_update_item($kirjuri_database, $request_id, $_POST);
                 kirjuri_update_device_count($kirjuri_database, $case_of_item); // is_removed may have changed.
-            }
-            event_log_write('0', 'API', 'Updated UID' . $request_id . ': ' . implode(', ', array_map('filter_letters_and_numbers', array_keys($_POST))) . '.');
+                return array($case_of_item, 'API', 'Updated UID' . $request_id . ': ' . implode(', ', array_map('filter_letters_and_numbers', array_keys($_POST))) . '.');
+            }, $_POST);
+        } catch (KirjuriAuditException $e) {
+            api_audit_refused($e);
         } catch (Exception $e) {
             event_log_write('0', 'Error', 'API update failed: ' . $e->getMessage());
             return_with_code('500');
@@ -111,26 +148,32 @@ if ($key_found === false || (int) $_SESSION['user']['access'] > $required_access
             $_POST[$field] = (isset($_POST[$field]) && $_POST[$field] !== '') ? $_POST[$field] : null;
         }
         try {
-            $output = kirjuri_create_case($kirjuri_database, array(
-                    'case_name' => $_POST['case_name'],
-                    'case_file_number' => $_POST['case_file_number'],
-                    'forensic_investigator' => $_POST['forensic_investigator'],
-                    'phone_investigator' => $_POST['phone_investigator'],
-                    'case_investigator' => $_POST['case_investigator'],
-                    'case_investigator_unit' => $_POST['case_investigator_unit'],
-                    'case_investigator_tel' => $_POST['case_investigator_tel'],
-                    'case_investigation_lead' => $_POST['case_investigation_lead'],
-                    'case_confiscation_date' => $_POST['case_confiscation_date'],
-                    'case_crime' => $_POST['case_crime'],
-                    'classification' => $_POST['classification'],
-                    'case_suspect' => $_POST['case_suspect'],
-                    'case_request_description' => $_POST['case_request_description'],
-                    'case_urgency' => ($_POST['case_urgency'] === null) ? null : filter_numbers($_POST['case_urgency']),
-                    'case_urg_justification' => $_POST['case_urg_justification'],
-                    'case_requested_action' => $_POST['case_requested_action'],
-                    'case_contains_mob_dev' => ($_POST['case_contains_mob_dev'] === null) ? null : filter_numbers($_POST['case_contains_mob_dev']),
-                ));
-            event_log_write('0', 'API', 'Row inserted.');
+            $output = array();
+            kirjuri_audited($kirjuri_database, function () use ($kirjuri_database, &$output) {
+                $output = kirjuri_create_case($kirjuri_database, array(
+                        'case_name' => $_POST['case_name'],
+                        'case_file_number' => $_POST['case_file_number'],
+                        'forensic_investigator' => $_POST['forensic_investigator'],
+                        'phone_investigator' => $_POST['phone_investigator'],
+                        'case_investigator' => $_POST['case_investigator'],
+                        'case_investigator_unit' => $_POST['case_investigator_unit'],
+                        'case_investigator_tel' => $_POST['case_investigator_tel'],
+                        'case_investigation_lead' => $_POST['case_investigation_lead'],
+                        'case_confiscation_date' => $_POST['case_confiscation_date'],
+                        'case_crime' => $_POST['case_crime'],
+                        'classification' => $_POST['classification'],
+                        'case_suspect' => $_POST['case_suspect'],
+                        'case_request_description' => $_POST['case_request_description'],
+                        'case_urgency' => ($_POST['case_urgency'] === null) ? null : filter_numbers($_POST['case_urgency']),
+                        'case_urg_justification' => $_POST['case_urg_justification'],
+                        'case_requested_action' => $_POST['case_requested_action'],
+                        'case_contains_mob_dev' => ($_POST['case_contains_mob_dev'] === null) ? null : filter_numbers($_POST['case_contains_mob_dev']),
+                    ));
+                return array($output['id'], 'API', 'Added examination request ' . $output['case_id']
+                    . ($_POST['case_name'] === null ? '' : ' / ' . $_POST['case_name']) . ' through the API.');
+            }, $_POST);
+        } catch (KirjuriAuditException $e) {
+            api_audit_refused($e);
         } catch (Exception $e) {
             event_log_write('0', 'Error', 'API add failed: ' . $e->getMessage());
             return_with_code('500');

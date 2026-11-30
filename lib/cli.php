@@ -342,15 +342,18 @@ function cli_user_create($args) {
         return 1;
     }
     $password = cli_read_password();
-    kirjuri_create_user($db, array(
-            'username' => $username,
-            'name' => $name,
-            'password_hash' => password_hash($password, PASSWORD_DEFAULT),
-            'access' => $access,
-            'flags' => in_array('--api', $args, true) ? 'A' : '',
-            'note' => 'User created from the command line at ' . date('Y-m-d H:i'),
-        ));
-    event_log_write('0', 'Add', 'User created from the command line: ' . $username . ', access level ' . $access);
+    // The entry records the command and its arguments: the password is read from the terminal, not given as one.
+    kirjuri_audited($db, function () use ($db, $username, $name, $access, $password, $args) {
+        kirjuri_create_user($db, array(
+                'username' => $username,
+                'name' => $name,
+                'password_hash' => password_hash($password, PASSWORD_DEFAULT),
+                'access' => $access,
+                'flags' => in_array('--api', $args, true) ? 'A' : '',
+                'note' => 'User created from the command line at ' . date('Y-m-d H:i'),
+            ));
+        return array(null, 'Add', 'User created from the command line: ' . $username . ', access level ' . $access . '.');
+    }, array('command' => 'user:create', 'arguments' => array_values($args)));
     cli_out('Created user "' . $username . '".');
     return 0;
 }
@@ -369,11 +372,12 @@ function cli_user_password($args) {
         return 1;
     }
     $password = cli_read_password();
-    $query = $db->prepare('UPDATE users SET password = :password WHERE id = :id');
-    $query->execute(array(':password' => password_hash($password, PASSWORD_DEFAULT), ':id' => $user['id']));
+    kirjuri_audited($db, function () use ($db, $user, $password) {
+        kirjuri_set_password($db, $user['id'], $user['username'], password_hash($password, PASSWORD_DEFAULT));
+        return array(null, 'Update', 'Password changed from the command line for user ' . $user['username'] . '.');
+    }, array('command' => 'user:password', 'arguments' => array_values($args)));
     login_throttle_clear($user['username']);
     kirjuri_end_user_sessions($user['username']); // As on the web: whoever knew the old password is logged out.
-    event_log_write('0', 'Update', 'Password changed from the command line for user ' . $user['username'] . '.');
     cli_out('Password changed for "' . $user['username'] . '". Their sessions have ended and their API key has changed.');
     return 0;
 }
