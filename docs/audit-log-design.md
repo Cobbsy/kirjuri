@@ -341,3 +341,20 @@ The build plan is `docs/audit-log-plan.md`. These decisions refine the design ab
 - Named locks taken inside a change's transaction (the next case number) are released only after the commit.
 - `--since` reads a checkpoint pasted from a printed report in any language.
 
+## Changes made while building the second pull request (November 2026)
+
+- One request is one change: a user edit, its new password, its two-factor reset and the examiner's new name in the
+  cases are saved with a single entry. The reset used to be saved first, in a transaction of its own.
+- The code entered at sign-in is checked inside the transaction of its entry, so a right code is used up, and a wrong
+  one counted, only together with the entry that records it. A sign-in refused because the entry can not be written
+  leaves a right code usable. While the log can not be written, wrong codes are not counted towards the block either;
+  every attempt gets the same "not saved" answer, so a right code can not be told from a wrong one, and the login
+  throttle still counts each attempt.
+- Restoring the default settings removes `conf/settings.local`, so its entry is written first, as for saving them.
+- `bin/kirjuri user:create` and `user:password`, and an LDAP account made at its first sign-in, write entries too. The
+  command line's entries record the command and its arguments; the password is read from the terminal.
+- A KRF import records the file's name, size and SHA-256 under `krf_file`; an attachment's removal records the
+  attachment and the upload's entry under `removed_attachment`.
+- Detaching a device that is not attached, or removing an attachment another request removed first, changes nothing
+  and records nothing.
+- API updates are in the case log as well as the event log, as every audited change about a case is.
