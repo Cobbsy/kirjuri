@@ -4,12 +4,14 @@ namespace Kirjuri\Tests\Integration;
 
 final class KrfImportTest extends IntegrationTestCase
 {
-    private function upload(HttpClient $client, string $contents): Response
+    use AuditEntries;
+
+    private function upload(HttpClient $client, string $contents, array $fields = array()): Response
     {
         $file = tempnam(sys_get_temp_dir(), 'krf');
         file_put_contents($file, $contents);
         try {
-            return $client->post('import_krf.php', array(
+            return $client->post('import_krf.php', $fields + array(
                     'token' => $this->token($client),
                     'fileToUpload[0]' => new \CURLFile($file, 'application/x-gzip', 'case.krf'),
                 ), true);
@@ -182,6 +184,73 @@ final class KrfImportTest extends IntegrationTestCase
         $unreadable['files'][0]['content'] = base64_encode('not compressed');
         $this->assertSame('index.php', $this->upload($admin, gzencode(json_encode($unreadable)))->location());
         $this->assertSame($before, $this->rowCount(), 'Nothing is imported from a file with a mismatching attachment.');
+    }
+
+    public function testImportWritesAnEntry(): void
+    {
+        // An import wrote an event log line only, with no audit log entry.
+        $admin = $this->admin();
+        $name = $this->uniqueName('Audited import ');
+        $caseId = $this->createCase($admin, $name);
+        $this->addDevice($admin, $caseId, $this->uniqueName('Imported device '));
+        $evidence = 'imported evidence ' . generate_token(6) . "\n";
+        $path = tempnam(sys_get_temp_dir(), 'att');
+        file_put_contents($path, $evidence);
+        $admin->post('upload.php', array('case' => (string) $caseId, 'token' => $this->token($admin), 'ct' => $this->caseToken($admin, $caseId),
+            'fileToUpload[0]' => new \CURLFile($path, 'text/plain', 'evidence.txt')), true);
+        unlink($path);
+        $history = $this->server->dir . '/logs/cases/uid' . $caseId . '/events.log';
+        $contents = $admin->get('download_krf.php?case=' . $caseId)->body;
+        $before = $this->newestEntry();
+
+        $newId = (int) substr($this->upload($admin, $contents)->location(), strlen('edit_request.php?case='));
+
+        $this->assertGreaterThan(0, $newId);
+        $rows = $this->rowsAfter($before);
+        $this->assertCount(1, $rows, 'One entry for the case with its device and attachment.');
+        $this->assertSame((string) $newId, $rows[0]['case_id']);
+        $payload = $this->payload($rows[0]);
+        $this->assertSame(array('level' => 'Add', 'description' => 'Imported case from file: case.krf'), $payload['event']);
+        $this->assertSame(array('name' => 'case.krf', 'size' => strlen($contents), 'sha256' => hash('sha256', $contents)), $payload['request_contents']['krf_file']);
+        $recorded = json_encode($payload['request_contents']);
+        $this->assertStringNotContainsString('"content"', $recorded, 'The file itself is not recorded.');
+        $this->assertStringNotContainsString($name, $recorded);
+        $this->assertStringNotContainsString(base64_encode(gzencode($evidence)), file_get_contents(kirjuri_audit_entry_path($rows[0]['file'], $this->server->dir . '/logs/audit')));
+
+        // The imported case keeps the history it was exported with, and the import follows it.
+        $this->assertSame('Imported case from file: case.krf', $this->caseLogDescription($newId, $rows[0]['file']));
+        $imported = file($this->server->dir . '/logs/cases/uid' . $newId . '/events.log', FILE_IGNORE_NEW_LINES);
+        $this->assertSame(file($history, FILE_IGNORE_NEW_LINES), array_slice($imported, 0, -1));
+    }
+
+    public function testTheEntryRecordsTheFileAsReceived(): void
+    {
+        // Posted fields took the place of what the server recorded about the file, so the importer chose its SHA-256.
+        $admin = $this->admin();
+        $contents = gzencode(json_encode($this->exportCase($admin, $this->uniqueName('Forged import '))));
+        $before = $this->newestEntry();
+
+        $this->upload($admin, $contents, array('krf_file[name]' => 'forged.krf', 'krf_file[size]' => '1', 'krf_file[sha256]' => str_repeat('0', 64)));
+
+        $rows = $this->rowsAfter($before);
+        $this->assertCount(1, $rows);
+        $this->assertSame(array('name' => 'case.krf', 'size' => strlen($contents), 'sha256' => hash('sha256', $contents)),
+            $this->payload($rows[0])['request_contents']['krf_file']);
+    }
+
+    public function testImportIsRefusedWhenItCanNotBeRecorded(): void
+    {
+        $this->expectLoggedError('the audit log could not be written');
+        $admin = $this->admin();
+        $contents = gzencode(json_encode($this->exportCase($admin, $this->uniqueName('Refused import '))));
+        $rows = $this->rowCount();
+
+        $this->withoutAuditFolder(function () use ($admin, $contents, $rows) {
+            $response = $this->upload($admin, $contents);
+            $this->assertSame($rows, $this->rowCount(), 'Nothing is imported without its entry.');
+            $this->assertNotNull($response->location());
+            $this->assertStringContainsString('Not saved: the change could not be recorded in the audit log. Tell an administrator.', $admin->get($response->location())->body);
+        });
     }
 
     public function testImportRequiresCsrfToken(): void

@@ -4,6 +4,8 @@ namespace Kirjuri\Tests\Integration;
 
 final class AttachmentTest extends IntegrationTestCase
 {
+    use AuditEntries;
+
     private array $tempFiles = array();
 
     protected function tearDown(): void
@@ -50,6 +52,54 @@ final class AttachmentTest extends IntegrationTestCase
 
         $admin->post("submit.php?type=remove_attachment&file={$files[0]['id']}", array('token' => $token, 'ct' => $ct));
         $this->assertSame(array('empty.txt'), array_column($this->attachments($caseId), 'name'));
+    }
+
+    /** Upload $name to a new case and return the case's UID, the attachment's ID and the tokens to remove it with. */
+    private function caseWithAttachment(HttpClient $admin, string $name, string $contents): array
+    {
+        $caseId = $this->createCase($admin, $this->uniqueName('Attachment entries '));
+        $tokens = array('token' => $this->token($admin), 'ct' => $this->caseToken($admin, $caseId));
+        $admin->post('upload.php', array('case' => (string) $caseId, 'fileToUpload[0]' => $this->file($name, $contents)) + $tokens, true);
+        $files = $this->attachments($caseId);
+        $this->assertCount(1, $files);
+        return array($caseId, (int) $files[0]['id'], $tokens);
+    }
+
+    public function testRemovingAnAttachmentWritesItsOwnEntry(): void
+    {
+        // The removal wrote no audit log entry, and its case log line linked the upload's entry.
+        $admin = $this->admin();
+        $contents = 'to be removed ' . generate_token(6) . "\n";
+        [$caseId, $fileId, $tokens] = $this->caseWithAttachment($admin, 'removed.txt', $contents);
+        $uploadEntry = (string) $this->server->pdo()->query('SELECT attr_1 FROM attachments WHERE id = ' . $fileId)->fetchColumn();
+        $before = $this->newestEntry();
+
+        // Fields of the same name in the form do not take the place of what the server records.
+        $admin->post('submit.php?type=remove_attachment&file=' . $fileId, $tokens + array('removed_attachment' => array('sha256' => 'forged', 'upload_entry' => 'forged.log')));
+
+        $this->assertSame(array(), $this->attachments($caseId));
+        $rows = $this->rowsAfter($before);
+        $this->assertCount(1, $rows);
+        $this->assertNotSame($uploadEntry, $rows[0]['file']);
+        $this->assertSame((string) $caseId, $rows[0]['case_id']);
+        $description = 'Attachment removed: removed.txt, file sha256: ' . hash('sha256', $contents);
+        $payload = $this->payload($rows[0]);
+        $this->assertSame(array('level' => 'Remove', 'description' => $description), $payload['event']);
+        $this->assertSame(array('id' => $fileId, 'name' => 'removed.txt', 'size' => strlen($contents), 'sha256' => hash('sha256', $contents),
+            'upload_entry' => $uploadEntry), $payload['request_contents']['removed_attachment']);
+        $this->assertSame($description, $this->caseLogDescription($caseId, $rows[0]['file']), 'The removal\'s case log line links its own entry.');
+    }
+
+    public function testAnAttachmentStaysWhenItsRemovalCanNotBeRecorded(): void
+    {
+        $this->expectLoggedError('the audit log could not be written');
+        $admin = $this->admin();
+        [$caseId, $fileId, $tokens] = $this->caseWithAttachment($admin, 'kept.txt', "kept\n");
+
+        $this->withoutAuditFolder(function () use ($admin, $caseId, $fileId, $tokens) {
+            $admin->post('submit.php?type=remove_attachment&file=' . $fileId, $tokens);
+            $this->assertSame(array('kept.txt'), array_column($this->attachments($caseId), 'name'), 'Not removed without its entry.');
+        });
     }
 
     public function testDuplicateUploadIsSkipped(): void

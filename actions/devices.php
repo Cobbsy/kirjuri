@@ -32,8 +32,15 @@ case 'device_attach':
     $_GET['returnid'] = filter_numbers($_GET['returnid']);
     csrf_case_validate($_POST['ct'], $_GET['returnid']);
     verify_case_ownership($_GET['returnid']);
-    if (isset($_POST['isanta']) && !kirjuri_attach_device($kirjuri_database, $_GET['returnid'], filter_numbers($_GET['uid']), filter_numbers($_POST['isanta']))) {
-        // Both devices must belong to the case the user has access to.
+    $attach = function () use ($kirjuri_database) {
+        $device = filter_numbers($_GET['uid']);
+        $host = filter_numbers($_POST['isanta']);
+        if (!kirjuri_attach_device($kirjuri_database, $_GET['returnid'], $device, $host)) {
+            return null; // Both devices must belong to the case the user has access to.
+        }
+        return array($_GET['returnid'], 'Update', 'Attached device UID' . $device . ' to UID' . $host . '.');
+    };
+    if (isset($_POST['isanta']) && kirjuri_audited($kirjuri_database, $attach, $_POST) === null) {
         message('error', $_SESSION['lang']['missing_form_field']);
         header('Location: edit_request.php?case=' . $_GET['returnid'] . '&tab=devices');
         die;
@@ -51,7 +58,13 @@ case 'device_detach':
     $_GET['returnid'] = filter_numbers($_GET['returnid']);
     csrf_case_validate(posted_case_token(), $_GET['returnid']);
     verify_case_ownership($_GET['returnid']);
-    kirjuri_detach_device($kirjuri_database, $_GET['returnid'], filter_numbers($_GET['uid'])); // Only devices of this case.
+    kirjuri_audited($kirjuri_database, function () use ($kirjuri_database) {
+        $device = filter_numbers($_GET['uid']);
+        if (!kirjuri_detach_device($kirjuri_database, $_GET['returnid'], $device)) { // Only attached devices of this case.
+            return null;
+        }
+        return array($_GET['returnid'], 'Update', 'Detached device UID' . $device . '.');
+    }, $_POST);
     $_POST['returnid'] = $_GET['returnid'];
     $_SESSION['post_cache'] = '';
     message('info', $_SESSION['lang']['device_detached']);

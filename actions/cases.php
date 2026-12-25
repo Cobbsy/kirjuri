@@ -220,8 +220,14 @@ case 'remove_attachment':
     }
     csrf_case_validate(posted_case_token(), $file['request_id']);
     verify_case_ownership($file['request_id']);
-    kirjuri_delete_attachment($kirjuri_database, $file['id']);
-    event_log_write($file['request_id'], 'Remove', 'Attachment removed: '. $file['name'] . ", file sha256: " . $file['hash'], $file['attr_1']);
+    // An entry of its own, which names the upload's entry: the event line used to link to the upload's.
+    kirjuri_audited($kirjuri_database, function () use ($kirjuri_database, $file) {
+        if (!kirjuri_delete_attachment($kirjuri_database, $file['id'])) {
+            return null; // Removed by another request in the meantime.
+        }
+        return array($file['request_id'], 'Remove', 'Attachment removed: ' . $file['name'] . ', file sha256: ' . $file['hash']);
+    }, array_replace($_POST, array('removed_attachment' => array('id' => (int) $file['id'], 'name' => $file['name'], 'size' => (int) $file['size'],
+        'sha256' => $file['hash'], 'upload_entry' => $file['attr_1'])))); // Not a posted field of the same name.
     header('Location: edit_request.php?case=' . $file['request_id']);
     die;
 }

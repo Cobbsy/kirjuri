@@ -59,8 +59,11 @@ function kirjuri_set_attachment_audit_stamp(PDO $db, $id, $audit_stamp) {
 }
 
 
+/** Delete an attachment. Returns whether there was one to delete. */
 function kirjuri_delete_attachment(PDO $db, $id) {
-    $db->prepare('DELETE FROM attachments WHERE id = :id')->execute(array(':id' => $id));
+    $query = $db->prepare('DELETE FROM attachments WHERE id = :id');
+    $query->execute(array(':id' => $id));
+    return $query->rowCount() > 0;
 }
 
 

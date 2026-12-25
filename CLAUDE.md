@@ -55,9 +55,16 @@ The tests in `tests/Unit/SourceTest.php` enforce most of these.
   `<script>` need `|e('js')`.
 - Redirect back to a page with `kirjuri_redirect_back()`.
 - A change to a case, a device, a user or the settings is saved with its audit log entry in one transaction:
-  `kirjuri_audited()` in `lib/logging.php`, which refuses the change when the entry can not be written. For a change
-  outside the database (a file), `kirjuri_audit()` writes the entry first. Entries are written only by `lib/audit.php`;
-  see `docs/audit-log-design.md`.
+  `kirjuri_audited()` in `lib/logging.php`, which refuses the change when the entry can not be written. Everything one
+  request changes goes in one closure (a user edit with its two-factor reset and the examiner rename), never in two
+  calls; the closure returns null when nothing changed, and then nothing is recorded. Work outside the database (ending
+  sessions, writing case log files) comes after the call. For a change outside the database (a file), `kirjuri_audit()`
+  writes the entry first. `submit.php` catches `KirjuriAuditException`; a page it does not dispatch (`upload.php`,
+  `import_krf.php`) calls `kirjuri_audit_refused()` itself, and `api.php` answers 500. Fields named for a password are
+  left out of entries; a request holding a code or a secret is never recorded (pass what to record instead), and
+  neither is an address holding one (`api.php` takes its key out of `REQUEST_URI` first). What the server adds to a
+  recorded request goes in with `array_replace($_POST, ...)`, never `$_POST + ...`, so a form can not choose it.
+  Entries are written only by `lib/audit.php`; see `docs/audit-log-design.md`.
 - Every `lang.*` key a template or PHP file uses must exist in all five language files, with keys
   kept in sorted order. Each file keeps its own encoding: DE uses CRLF line endings and `\u`
   escapes, ES and FI use `\u` escapes, EN and PT_BR are raw UTF-8. Custom language files get
